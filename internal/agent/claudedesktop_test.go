@@ -150,6 +150,7 @@ func TestClaudeDesktopFresh(t *testing.T) {
 		"disableDeploymentModeChooser": true, "coworkEgressAllowedHosts": []any{"*"},
 		"claudeAiImport":    map[string]any{"enabled": true, "bannerBehavior": "detect"},
 		"toolSearchEnabled": true, "modelPrefer1mContext": true,
+		"inferenceGatewayAutoModeServerChecks": false,
 	}
 	if prof := desktopJSON(t, p.prof); !reflect.DeepEqual(prof, want) {
 		t.Errorf("profile: %v", prof)
@@ -395,6 +396,7 @@ func TestClaudeDesktopOffOnKeepsTheUsersSettings(t *testing.T) {
 		"inferenceGatewayApiKey": "magpie-claude-desktop", "inferenceGatewayAuthScheme": "bearer",
 		"disableDeploymentModeChooser": false, "coworkEgressAllowedHosts": []any{"corp.example"},
 		"inferenceModels": []any{"claude-opus-4-7"}, "isClaudeCodeForDesktopEnabled": true,
+		"inferenceGatewayAutoModeServerChecks": false,
 	}
 	if !reflect.DeepEqual(prof, want) {
 		t.Errorf("profile after off and on:\n%v\nwant\n%v", prof, want)
@@ -443,6 +445,7 @@ func TestClaudeDesktopOnKeepsTheUsersOwnGatewayProfile(t *testing.T) {
 	want["inferenceGatewayApiKey"] = "magpie-claude-desktop"
 	want["inferenceGatewayAuthScheme"] = "bearer"
 	want["claudeAiImport"] = map[string]any{"enabled": true, "bannerBehavior": "detect"}
+	want["inferenceGatewayAutoModeServerChecks"] = false
 	if prof := desktopJSON(t, p.prof); !reflect.DeepEqual(prof, want) {
 		t.Errorf("magpie's profile:\n%v\nwant\n%v", prof, want)
 	}
@@ -1350,5 +1353,86 @@ func TestClaudeDesktopKeepsTheSignedInHistory(t *testing.T) {
 	}
 	if n := a.Notice(); !strings.Contains(n, noticeClaudedesktop4.String()) {
 		t.Errorf("off, the notice doesn't say the history is back: %q", n)
+	}
+}
+
+// Desktop's absent inferenceGatewayAutoModeServerChecks means the review
+// is on. A model it can reach that returns no safeguard_results then waits
+// on Continue. magpie writes false, keeps a value the user set, and takes
+// its own false away once every reachable model answers.
+func TestClaudeDesktopAutoModeServerChecks(t *testing.T) {
+	home, p := desktopSandbox(t)
+	if err := os.MkdirAll(p.dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.Save(provider.Provider{ID: "v", Name: "V", Chat: "http://127.0.0.1:1/v1", Key: "k", Models: []string{"gpt-x"}}); err != nil {
+		t.Fatal(err)
+	}
+	a := claudeDesktop(home)
+	if err := a.Field("provider").Set("magpie"); err != nil {
+		t.Fatal(err)
+	}
+	if got := desktopJSON(t, p.prof)[desktopReviewKey]; got != false {
+		t.Fatalf("with v/gpt-x reachable: %v, want false", got)
+	}
+	if err := a.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if got := desktopJSON(t, p.prof)[desktopReviewKey]; got != false {
+		t.Fatalf("Sync: %v, want false", got)
+	}
+
+	if err := edit.SetJSON(p.prof, edit.KV{Path: desktopReviewKey, Value: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if got := desktopJSON(t, p.prof)[desktopReviewKey]; got != true {
+		t.Fatalf("the user's true: %v", got)
+	}
+
+	home, p = desktopSandbox(t)
+	if err := os.MkdirAll(p.dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := provider.Save(provider.Provider{ID: "a", Name: "A", Anthropic: "https://api.anthropic.com", Key: "k", Models: []string{"claude-sonnet-5"}}); err != nil {
+		t.Fatal(err)
+	}
+	a = claudeDesktop(home)
+	if err := a.Field("provider").Set("magpie"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := desktopJSON(t, p.prof)[desktopReviewKey]; ok {
+		t.Fatal("every reachable model answers, but the review was turned off")
+	}
+	if err := provider.Save(provider.Provider{ID: "v", Name: "V", Chat: "http://127.0.0.1:1/v1", Key: "k", Models: []string{"gpt-x"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if got := desktopJSON(t, p.prof)[desktopReviewKey]; got != false {
+		t.Fatalf("v/gpt-x added: %v, want false", got)
+	}
+	if err := provider.Delete("v"); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := desktopJSON(t, p.prof)[desktopReviewKey]; ok {
+		t.Fatal("magpie's false stayed after v/gpt-x was removed")
+	}
+
+	if err := edit.SetJSON(p.prof, edit.KV{Path: desktopReviewKey, Value: false}); err != nil {
+		t.Fatal(err)
+	}
+	forget(desktopReview + p.key)
+	if err := a.Sync(); err != nil {
+		t.Fatal(err)
+	}
+	if got := desktopJSON(t, p.prof)[desktopReviewKey]; got != false {
+		t.Fatalf("the user's false: %v", got)
 	}
 }

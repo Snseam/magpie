@@ -202,9 +202,9 @@ func claudeDesktop(home string) *Agent {
 					Note: "Desktop's third-party gateway: Code and Cowork on magpie's models, no Anthropic sign-in (restart Desktop)"}}
 			},
 		}, desktopGatewayField(ps, func() error { return desktopApply(home, ps, magpieID) })}, append(desktopTierFields(home, ps), desktopSubagentField(ps), desktopSubagentEffortField(ps))...),
-		// a Desktop already on magpie gets the import and tool search
-		// policies too (desktopSeedImport, desktopSeedToolSearch,
-		// desktopSeedPrefer1M), and a
+		// a Desktop already on magpie gets the import, tool search and
+		// auto-mode review policies too (desktopSeedImport,
+		// desktopSeedToolSearch, desktopSeedPrefer1M, desktopWriteReview), and a
 		// profile for magpie's gateway it applies a key the gateway takes
 		// (desktopKeyApplied)
 		Sync: func() error {
@@ -218,6 +218,9 @@ func claudeDesktop(home string) *Agent {
 						errs = append(errs, err)
 					}
 					if err := desktopSeedPrefer1M(p); err != nil {
+						errs = append(errs, err)
+					}
+					if err := desktopWriteReview(p); err != nil {
 						errs = append(errs, err)
 					}
 					if err := desktopKeyApplied(p); err != nil {
@@ -624,12 +627,13 @@ const (
 	desktopImport  = "claude-desktop.import"
 	desktopSearch  = "claude-desktop.tool-search"
 	desktopLong    = "claude-desktop.prefer-1m"
+	desktopReview  = "claude-desktop.auto-mode-server"
 	desktopSSH     = "claude-desktop.ssh-hosts"
 	desktopMCP     = "claude-desktop.mcp"
 	desktopMCPSeen = "claude-desktop.mcp-seen"
 )
 
-var desktopStashKeys = []string{desktopStashed, desktopMode, desktopMode3p, desktopApplied, desktopMade, desktopProfile, desktopLocale, desktopImport, desktopSearch, desktopLong, desktopSSH, desktopMCP, desktopMCPSeen, desktopModelsMark, desktopDiscoveryMark}
+var desktopStashKeys = []string{desktopStashed, desktopMode, desktopMode3p, desktopApplied, desktopMade, desktopProfile, desktopLocale, desktopImport, desktopSearch, desktopLong, desktopReview, desktopSSH, desktopMCP, desktopMCPSeen, desktopModelsMark, desktopDiscoveryMark}
 
 // desktopAdoptStash moves the stash a packaged Desktop's folders got
 // before they had keys of their own (when magpie wrote only one set) onto
@@ -730,6 +734,9 @@ func desktopOn(p desktopPaths) error {
 		return err
 	}
 	if err := desktopSeedPrefer1M(p); err != nil {
+		return err
+	}
+	if err := desktopWriteReview(p); err != nil {
 		return err
 	}
 	// pointed at an address of this computer's for SSH remote sessions,
@@ -849,6 +856,55 @@ func desktopSeedToolSearch(p desktopPaths) error {
 // away since, stays theirs.
 func desktopSeedPrefer1M(p desktopPaths) error {
 	return desktopSeedOnce(p, desktopLong, "modelPrefer1mContext", true)
+}
+
+// desktopReviewKey is Desktop's own "Server-side Auto mode checks"
+// (inferenceGatewayAutoModeServerChecks). Absent, Desktop asks for the
+// review (CLAUDE_CODE_AUTO_MODE_SERVER=1). A route that cannot return
+// safeguard_results then leaves the action waiting on Continue.
+const desktopReviewKey = "inferenceGatewayAutoModeServerChecks"
+
+// desktopReviewed reports whether every model Desktop can reach is one
+// whose review results come back, as Claude Code's own wiring asks
+// (claudeReviewed): each model shown to it, each routing group and
+// fallback, and each tier it is set to.
+func desktopReviewed() bool {
+	tiers := gateway.DesktopTiers()
+	models := make([]string, 0, len(tiers))
+	for _, id := range tiers {
+		models = append(models, id)
+	}
+	return claudeReviewed([]string{"claude-desktop"}, models...)
+}
+
+// desktopWriteReview turns Desktop's server-side auto-mode review off
+// while a model it can reach does not answer it, and takes magpie's false
+// back out once each does. A value the user set, true or false, is theirs:
+// it is not the one magpie wrote. Run on every switch on and from Sync, so
+// a profile already applied gets the field at magpie's next start.
+func desktopWriteReview(p desktopPaths) error {
+	if desktopObject(p.prof) != nil {
+		return nil
+	}
+	cur, has := edit.GetJSON(p.prof, desktopReviewKey)
+	mark := stashShared()[desktopReview+p.key]
+	ours := has && cur != "" && cur == mark
+	if has && !ours {
+		forget(desktopReview + p.key)
+		return nil
+	}
+	if desktopReviewed() {
+		defer forget(desktopReview + p.key)
+		if ours {
+			return edit.DelJSON(p.prof, desktopReviewKey)
+		}
+		return nil
+	}
+	stash(map[string]string{desktopReview + p.key: "false"})
+	if cur == "false" {
+		return nil
+	}
+	return edit.SetJSON(p.prof, edit.KV{Path: desktopReviewKey, Value: false})
 }
 
 // desktopSeedOnce writes key in magpie's profile once, where the profile
